@@ -1,0 +1,53 @@
+# Optional overlay for a plain Docker host without a reverse proxy (Coolify users do not need it).
+# Run: docker compose -f compose.yaml -f compose.traefik.yaml up -d   (needs DOMAIN and ACME_EMAIL)
+# Ports 80 and 443 must be free and DOMAIN must resolve to this host. The http->https redirect
+# comes from the labels in compose.yaml, not from Traefik's entrypoints.
+services:
+  # Only this container touches docker.sock, and it only forwards read-only container/event calls
+  # (CONTAINERS=1; EVENTS and VERSION/PING are image defaults). POST, EXEC, IMAGES, NETWORKS,
+  # VOLUMES etc. stay at 0, so a compromised Traefik cannot start or exec into containers.
+  socket-proxy:
+    image: tecnativa/docker-socket-proxy:v0.5.0@sha256:1f5038b54f06c3e18422902cf00ba21803d1c97805aae032e5e6673d532d3459
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    mem_limit: 64m
+    environment:
+      CONTAINERS: '1'
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [socket]
+
+  traefik:
+    image: traefik:v3.7.17@sha256:f4bb143d1135a579b630ed491e17ec50f6f7c9c6a30585ff3d385471d2a86f5a
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    ports:
+      - '80:80'
+      - '443:443'
+    command:
+      - --providers.docker=true
+      - --providers.docker.endpoint=tcp://socket-proxy:2375
+      - --providers.docker.exposedbydefault=false
+      - --entrypoints.http.address=:80
+      - --entrypoints.https.address=:443
+      - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:?Set ACME_EMAIL for Let's Encrypt notices}
+      - --certificatesresolvers.letsencrypt.acme.storage=/acme/acme.json
+      - --certificatesresolvers.letsencrypt.acme.tlschallenge=true
+    volumes:
+      - acme:/acme
+    networks: [edge, socket]
+
+volumes:
+  acme:
+
+networks:
+  # compose.yaml declares `edge` external for Coolify; on a plain host this overlay creates it.
+  edge:
+    external: false
+  # Private link between Traefik and the proxy; internal means no route off the host.
+  socket:
+    internal: true

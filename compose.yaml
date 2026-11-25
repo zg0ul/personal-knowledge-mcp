@@ -1,0 +1,164 @@
+# Pocket ID (OIDC login) + MCP server + notes sync, all served on one hostname behind Traefik.
+name: personal-knowledge
+services:
+  issuer:
+    image: pocketid/pocket-id:v2.19.3@sha256:189e03bb73bb86d7108fe81cbe2237c408cff2176b14cd7a39cc12a2ee8b2762
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    mem_limit: 384m
+    environment:
+      APP_URL: https://${DOMAIN:?Set DOMAIN to the public hostname}
+      ENCRYPTION_KEY: ${POCKET_ID_ENCRYPTION_KEY:?Set a private Pocket ID encryption key}
+      TRUST_PROXY: 'true'
+      ANALYTICS_DISABLED: 'true'
+      VERSION_CHECK_DISABLED: 'true'
+      ICON_LIBRARY_URL: disabled
+    volumes:
+      - issuer-data:/app/data
+    networks: [edge]
+    # Coolify Raw appends its management labels as list entries.
+    labels:
+      - 'traefik.enable=true'
+      - 'traefik.docker.network=${PROXY_NETWORK:-coolify}'
+      - 'traefik.http.routers.knowledge-login.rule=Host(`${DOMAIN:?Set DOMAIN to the public hostname}`)'
+      - 'traefik.http.routers.knowledge-login.priority=10'
+      - 'traefik.http.routers.knowledge-login.entrypoints=https'
+      - 'traefik.http.routers.knowledge-login.tls.certresolver=${CERT_RESOLVER:-letsencrypt}'
+      - 'traefik.http.routers.knowledge-login.middlewares=knowledge-login-limit'
+      - 'traefik.http.routers.knowledge-login.service=knowledge-login'
+      # Per-IP limits bound anonymous load. A distributed flood still costs CPU on 401 responses.
+      - 'traefik.http.middlewares.knowledge-login-limit.ratelimit.average=120'
+      - 'traefik.http.middlewares.knowledge-login-limit.ratelimit.period=1m'
+      - 'traefik.http.middlewares.knowledge-login-limit.ratelimit.burst=60'
+      - 'traefik.http.services.knowledge-login.loadbalancer.server.port=1411'
+      # Plain HTTP only redirects to HTTPS; without this router Traefik answers http:// with 503.
+      - 'traefik.http.routers.knowledge-http.rule=Host(`${DOMAIN:?Set DOMAIN to the public hostname}`)'
+      - 'traefik.http.routers.knowledge-http.entrypoints=http'
+      - 'traefik.http.routers.knowledge-http.middlewares=knowledge-to-https'
+      - 'traefik.http.routers.knowledge-http.service=knowledge-login'
+      - 'traefik.http.middlewares.knowledge-to-https.redirectscheme.scheme=https'
+      - 'traefik.http.middlewares.knowledge-to-https.redirectscheme.permanent=true'
+
+  # NOTES_REPO_URL/NOTES_READ_TOKEN are optional so the first deploy works before they exist: until
+  # both are set it idles and logs that it serves an empty vault. Keeps a read-only checkout of the private notes repository current in the `notes` volume.
+  # No labels and no `edge` network: it listens on nothing and only needs egress to GitHub.
+  notes:
+    image: alpine/git:v2.52.0@sha256:4a0e72d49596a1f5d3701aeedafdadc5c0da4062be4657c7bdc4017387f591cc
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 32
+    mem_limit: 64m
+    tmpfs: ['/tmp:rw,noexec,nosuid,size=16m']
+    environment:
+      HOME: /tmp
+      GIT_TERMINAL_PROMPT: '0'
+      NOTES_REPO_URL: ${NOTES_REPO_URL:-}
+      NOTES_READ_TOKEN: ${NOTES_READ_TOKEN:-}
+      NOTES_BRANCH: ${NOTES_BRANCH:-main}
+    volumes:
+      - notes:/vault
+    # Healthy when not configured yet (first deploy, before the GitHub tokens exist) or when the
+    # checkout has a valid HEAD, so an unconfigured sidecar is never reported as failing.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - '[ -z "$$NOTES_REPO_URL" ] || [ -z "$$NOTES_READ_TOKEN" ] || git -C /vault rev-parse --verify --quiet HEAD'
+      interval: 5s
+      timeout: 3s
+      retries: 24
+    entrypoint: [sh, -c]
+    # The token reaches git only through the credential helper, which reads it from the environment
+    # when git asks. It is never in the URL, .git/config, process arguments or logs; git output is
+    # discarded because it can echo URLs. `$$` is Compose escaping for a literal `$`.
+    # An interrupted first clone leaves /vault/.git without a valid HEAD; the loop then empties the
+    # volume (dotfiles included, /vault itself kept) and clones again. A valid HEAD is never deleted.
+    # ponytail: `reset --hard` rewrites files in place, so a reader can briefly see a half-updated
+    # tree; the server re-hashes on its next reconcile. Upgrade path: check out into a new
+    # directory and swap a symlink.
+    command:
+      - |
+        helper='!f() { echo username=x-access-token; echo "password=$$NOTES_READ_TOKEN"; }; f'
+        while true; do
+          if [ -z "$$NOTES_REPO_URL" ] || [ -z "$$NOTES_READ_TOKEN" ]; then
+            echo 'notes: NOTES_REPO_URL/NOTES_READ_TOKEN not set; serving an empty vault'
+            sleep 60
+            continue
+          fi
+          if [ -d /vault/.git ] && ! git -C /vault rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
+            echo 'notes checkout is incomplete; cloning again'
+            find /vault -mindepth 1 -delete
+          fi
+          if [ -d /vault/.git ]; then
+            git -c credential.helper="$$helper" -C /vault fetch --quiet --depth 1 "$$NOTES_REPO_URL" "$$NOTES_BRANCH" 2>/dev/null \
+              && git -C /vault reset --quiet --hard FETCH_HEAD 2>/dev/null \
+              && git -C /vault clean -fdq 2>/dev/null \
+              || echo "notes sync failed (exit $$?); keeping the last good checkout"
+          else
+            git -c credential.helper="$$helper" clone --quiet --depth 1 --single-branch \
+              --branch "$$NOTES_BRANCH" "$$NOTES_REPO_URL" /vault 2>/dev/null \
+              || echo "notes clone failed (exit $$?); retrying"
+          fi
+          sleep 60
+        done
+
+  knowledge:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: readonly
+    image: personal-knowledge-mcp:local
+    pull_policy: never
+    restart: unless-stopped
+    user: '1000:1000'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 256m
+    tmpfs: ['/tmp:rw,noexec,nosuid,size=16m']
+    # No depends_on: unset notes tokens (first deploy) or a GitHub outage never stop the MCP/OAuth
+    # service. It serves an empty vault until the first clone lands.
+    volumes:
+      - notes:/vault:ro
+    environment:
+      VAULT_ROOT: /vault
+      MCP_TRANSPORT: http
+      MCP_HOST: 0.0.0.0
+      MCP_OAUTH_CONFIG_JSON: >-
+        {"resource":"https://${DOMAIN:?Set DOMAIN to the public hostname}/mcp",
+        "issuer":"https://${DOMAIN:?Set DOMAIN to the public hostname}",
+        "jwksUri":"https://${DOMAIN:?Set DOMAIN to the public hostname}/.well-known/jwks.json",
+        "ownerSubject":"${OWNER_SUBJECT:-pending-owner-enrollment}"}
+      # Optional: a write token enables propose_note_change (pull requests only) against the
+      # repository in NOTES_REPO_URL. Empty = disabled.
+      NOTES_REPO_URL: ${NOTES_REPO_URL:-}
+      NOTES_WRITE_TOKEN: ${NOTES_WRITE_TOKEN:-}
+      NOTES_BRANCH: ${NOTES_BRANCH:-main}
+    networks: [edge]
+    labels:
+      - 'traefik.enable=true'
+      - 'traefik.docker.network=${PROXY_NETWORK:-coolify}'
+      - >-
+        traefik.http.routers.knowledge-mcp.rule=Host(`${DOMAIN:?Set DOMAIN to the public hostname}`) && (Path(`/mcp`) ||
+        Path(`/.well-known/oauth-protected-resource`) ||
+        Path(`/.well-known/oauth-protected-resource/mcp`))
+      - 'traefik.http.routers.knowledge-mcp.priority=20'
+      - 'traefik.http.routers.knowledge-mcp.entrypoints=https'
+      - 'traefik.http.routers.knowledge-mcp.tls.certresolver=${CERT_RESOLVER:-letsencrypt}'
+      - 'traefik.http.routers.knowledge-mcp.middlewares=knowledge-mcp-limit'
+      - 'traefik.http.routers.knowledge-mcp.service=knowledge-mcp'
+      - 'traefik.http.middlewares.knowledge-mcp-limit.ratelimit.average=60'
+      - 'traefik.http.middlewares.knowledge-mcp-limit.ratelimit.period=1m'
+      - 'traefik.http.middlewares.knowledge-mcp-limit.ratelimit.burst=30'
+      - 'traefik.http.services.knowledge-mcp.loadbalancer.server.port=3000'
+
+volumes:
+  issuer-data:
+  notes:
+
+networks:
+  edge:
+    external: true
+    name: ${PROXY_NETWORK:-coolify}

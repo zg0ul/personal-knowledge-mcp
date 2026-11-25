@@ -1,0 +1,17 @@
+node_modules/
+.env
+.env.*
+!.env.example
+.data/
+*.sqlite*
+*.log
+.DS_Store
+coverage/
+dist/
+__pycache__/
+*.pyc
+*.pem
+*.key
+*.p12
+*.pfx
+*.jsonl

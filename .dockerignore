@@ -1,0 +1,15 @@
+.git
+node_modules
+tests
+example-vault
+.data
+coverage
+dist
+.env*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.sqlite*
+**/*.log
+**/__pycache__
