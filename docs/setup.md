@@ -41,7 +41,7 @@ Use `compose.yaml` alone. Coolify already runs Traefik.
 
 1. New resource, Docker Compose, from this Git repository. Base directory `/`, compose file `/compose.yaml`.
 2. Compose mode: Raw (deploy the file as-is). Leave the Domains field empty: the labels in the file set the hostname. Disable deploy-on-push if you do not want surprise redeploys.
-3. Environment Variables: add `DOMAIN`, `POCKET_ID_ENCRYPTION_KEY` and `STATIC_API_KEY`. Keep `PROXY_NETWORK=coolify` and `CERT_RESOLVER=letsencrypt` unless your Coolify proxy differs. Mark variables as runtime, not build-time.
+3. Environment Variables: add `DOMAIN`, `POCKET_ID_ENCRYPTION_KEY` and `STATIC_API_KEY`. Keep `PROXY_NETWORK=coolify` and `CERT_RESOLVER=letsencrypt` unless your Coolify proxy differs. Mark variables as runtime only (uncheck build-time): the image build needs none of them, and that keeps the keys out of build arguments.
 4. Leave the start command blank so Coolify uses its default. (A custom start command ran against the wrong `.env` in our testing.)
 5. Deploy. The `knowledge` image builds from the Dockerfile on the server.
 
@@ -139,6 +139,7 @@ Clone your notes repo to your computer and open the folder as an Obsidian vault.
 | 503 from `/mcp` when authenticated                                       | The server could not fetch `https://DOMAIN/.well-known/jwks.json` from inside the container (DNS or hairpin routing to the public name). Check `docker compose logs knowledge` and DNS. |
 | Tools return empty results or old notes                                  | `docker compose logs notes`: wrong URL or token, or expired token ("notes sync failed"). Until both `NOTES_REPO_URL` and `NOTES_READ_TOKEN` are set, the vault is empty.                |
 | `propose_note_change` missing                                            | `NOTES_WRITE_TOKEN` is empty, or the client does not expose write tools (some ChatGPT plans).                                                                                           |
+| `knowledge` exits at startup, "DOMAIN is not set"                        | `DOMAIN` is missing from the runtime variables. Pocket ID likewise exits with "ENCRYPTION_KEY must be at least 16 bytes long" when `POCKET_ID_ENCRYPTION_KEY` is missing.               |
 | `knowledge` exits at startup, "NOTES_REPO_URL is not a GitHub HTTPS URL" | With a write token set, `NOTES_REPO_URL` must look like `https://github.com/<you>/<notes>.git`.                                                                                         |
 
 `auth_rejected` log lines carry one reason code and never the token:

@@ -59,6 +59,8 @@ function readTransport(env: Env): 'stdio' | 'http' {
 function readOAuthConfig(env: Env): OAuthConfig {
   const json = read(env, 'MCP_OAUTH_CONFIG_JSON');
   if (!json) throw new ConfigError('MCP_TRANSPORT=http requires MCP_OAUTH_CONFIG_JSON');
+  // compose.yaml builds the URLs from DOMAIN; an unset DOMAIN leaves an empty hostname.
+  if (json.includes('https:///')) throw new ConfigError('DOMAIN is not set');
   try {
     return parseOAuthConfig(json);
   } catch (error) {

@@ -27,6 +27,14 @@ test('stdio is the default and needs no OAuth configuration', () => {
 
 test('http requires OAuth configuration and defaults to loopback port 3000', () => {
   assertConfigError({ MCP_TRANSPORT: 'http' }, 'MCP_TRANSPORT=http requires MCP_OAUTH_CONFIG_JSON');
+  assertConfigError(
+    {
+      MCP_TRANSPORT: 'http',
+      MCP_OAUTH_CONFIG_JSON:
+        '{"resource":"https:///mcp","issuer":"https://","jwksUri":"https:///.well-known/jwks.json","ownerSubject":"x"}',
+    },
+    'DOMAIN is not set',
+  );
   const config = loadConfig(httpEnv);
   assert.deepEqual(config.http, { host: '127.0.0.1', port: 3000, oauth: oauthConfig });
   assert.equal(loadConfig({ ...httpEnv, MCP_HOST: '0.0.0.0' }).http.host, '0.0.0.0');

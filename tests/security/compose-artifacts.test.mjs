@@ -14,7 +14,7 @@ test('Coolify can append management labels to both OAuth services', () => {
   }
 });
 
-const domain = '${DOMAIN:?Set DOMAIN to the public hostname}';
+const domain = '${DOMAIN:-}';
 
 test('OAuth configures authentication without a host bind mount', () => {
   const compose = parse(readFileSync(new URL('../../compose.yaml', import.meta.url), 'utf8'));
@@ -112,10 +112,11 @@ test('Notes sync sidecar is pinned, hardened, unlabelled and keeps the token out
   assert.equal(knowledge.depends_on, undefined);
 });
 
-test('compose.yaml has no hardcoded hostname and requires DOMAIN', () => {
+test('compose.yaml has no hardcoded hostname and builds without runtime variables', () => {
   const source = readFileSync(composeUrl, 'utf8');
   const { services } = parse(source);
-  assert.ok(source.includes('${DOMAIN:?'));
+  // No `:?` anywhere: Coolify interpolates the file at build time without runtime variables.
+  assert.ok(!/\$\{[A-Z_]+:\?/.test(source));
   assert.equal(services.issuer.environment.APP_URL, `https://${domain}`);
   const labels = [...services.issuer.labels, ...services.knowledge.labels];
   const hostRules = labels.filter((label) => label.includes('Host('));

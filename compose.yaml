@@ -1,4 +1,7 @@
 # Pocket ID (OIDC login) + MCP server + notes sync, all served on one hostname behind Traefik.
+# Variables use `:-` (not `:?`) on purpose: Coolify interpolates this file during the image build
+# with build-time variables only, so required runtime secrets would fail the build. Missing values
+# are reported at startup instead (Pocket ID, the MCP server and setup each name the variable).
 name: personal-knowledge
 services:
   issuer:
@@ -7,8 +10,8 @@ services:
     security_opt: [no-new-privileges:true]
     mem_limit: 384m
     environment:
-      APP_URL: https://${DOMAIN:?Set DOMAIN to the public hostname}
-      ENCRYPTION_KEY: ${POCKET_ID_ENCRYPTION_KEY:?Set a private Pocket ID encryption key}
+      APP_URL: https://${DOMAIN:-}
+      ENCRYPTION_KEY: ${POCKET_ID_ENCRYPTION_KEY:-}
       TRUST_PROXY: 'true'
       ANALYTICS_DISABLED: 'true'
       VERSION_CHECK_DISABLED: 'true'
@@ -23,7 +26,7 @@ services:
     labels:
       - 'traefik.enable=true'
       - 'traefik.docker.network=${PROXY_NETWORK:-coolify}'
-      - 'traefik.http.routers.knowledge-login.rule=Host(`${DOMAIN:?Set DOMAIN to the public hostname}`)'
+      - 'traefik.http.routers.knowledge-login.rule=Host(`${DOMAIN:-}`)'
       - 'traefik.http.routers.knowledge-login.priority=10'
       - 'traefik.http.routers.knowledge-login.entrypoints=https'
       - 'traefik.http.routers.knowledge-login.tls.certresolver=${CERT_RESOLVER:-letsencrypt}'
@@ -35,7 +38,7 @@ services:
       - 'traefik.http.middlewares.knowledge-login-limit.ratelimit.burst=60'
       - 'traefik.http.services.knowledge-login.loadbalancer.server.port=1411'
       # Plain HTTP only redirects to HTTPS; without this router Traefik answers http:// with 503.
-      - 'traefik.http.routers.knowledge-http.rule=Host(`${DOMAIN:?Set DOMAIN to the public hostname}`)'
+      - 'traefik.http.routers.knowledge-http.rule=Host(`${DOMAIN:-}`)'
       - 'traefik.http.routers.knowledge-http.entrypoints=http'
       - 'traefik.http.routers.knowledge-http.middlewares=knowledge-to-https'
       - 'traefik.http.routers.knowledge-http.service=knowledge-login'
@@ -121,7 +124,7 @@ services:
     mem_limit: 128m
     command: [node, scripts/setup-pocket-id.mjs]
     environment:
-      DOMAIN: ${DOMAIN:?Set DOMAIN to the public hostname}
+      DOMAIN: ${DOMAIN:-}
       STATIC_API_KEY: ${STATIC_API_KEY:-}
       OWNER_SUBJECT: ${OWNER_SUBJECT:-}
     networks: [admin]
@@ -150,9 +153,9 @@ services:
       MCP_TRANSPORT: http
       MCP_HOST: 0.0.0.0
       MCP_OAUTH_CONFIG_JSON: >-
-        {"resource":"https://${DOMAIN:?Set DOMAIN to the public hostname}/mcp",
-        "issuer":"https://${DOMAIN:?Set DOMAIN to the public hostname}",
-        "jwksUri":"https://${DOMAIN:?Set DOMAIN to the public hostname}/.well-known/jwks.json",
+        {"resource":"https://${DOMAIN:-}/mcp",
+        "issuer":"https://${DOMAIN:-}",
+        "jwksUri":"https://${DOMAIN:-}/.well-known/jwks.json",
         "ownerSubject":"${OWNER_SUBJECT:-pending-owner-enrollment}"}
       # Optional: a write token enables propose_note_change (pull requests only) against the
       # repository in NOTES_REPO_URL. Empty = disabled.
@@ -164,7 +167,7 @@ services:
       - 'traefik.enable=true'
       - 'traefik.docker.network=${PROXY_NETWORK:-coolify}'
       - >-
-        traefik.http.routers.knowledge-mcp.rule=Host(`${DOMAIN:?Set DOMAIN to the public hostname}`) && (Path(`/mcp`) ||
+        traefik.http.routers.knowledge-mcp.rule=Host(`${DOMAIN:-}`) && (Path(`/mcp`) ||
         Path(`/.well-known/oauth-protected-resource`) ||
         Path(`/.well-known/oauth-protected-resource/mcp`))
       - 'traefik.http.routers.knowledge-mcp.priority=20'
