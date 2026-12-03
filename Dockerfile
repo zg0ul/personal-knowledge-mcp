@@ -12,5 +12,6 @@ COPY --from=dependencies --chown=node:node /build/node_modules ./node_modules
 COPY --chown=node:node package.json ./package.json
 COPY --chown=node:node apps ./apps
 COPY --chown=node:node packages ./packages
+COPY --chown=node:node scripts/setup-pocket-id.mjs ./scripts/setup-pocket-id.mjs
 USER node
 CMD ["node", "apps/mcp-server/src/main.ts"]

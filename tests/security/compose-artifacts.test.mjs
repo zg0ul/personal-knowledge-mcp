@@ -169,3 +169,24 @@ test('Dockerfile does not ship the example vault or the removed workspace file',
   assert.ok(!/^COPY .*example-vault/m.test(dockerfile));
   assert.ok(!dockerfile.includes('pnpm-workspace.yaml'));
 });
+
+test('only Pocket ID and the setup service receive the static admin key', () => {
+  const { services, networks } = parse(readFileSync(composeUrl, 'utf8'));
+  const { issuer, setup, knowledge, notes } = services;
+  assert.equal(issuer.environment.STATIC_API_KEY, '${STATIC_API_KEY:-}');
+  assert.equal(setup.environment.STATIC_API_KEY, '${STATIC_API_KEY:-}');
+  for (const service of [knowledge, notes]) {
+    assert.ok(!JSON.stringify(service).includes('STATIC_API_KEY'));
+  }
+  // setup talks to Pocket ID over a private network with no internet access and is never routed.
+  assert.deepEqual(setup.networks, ['admin']);
+  assert.equal(networks.admin.internal, true);
+  assert.ok(issuer.networks.includes('admin'));
+  assert.ok(!(knowledge.networks ?? []).includes('admin'));
+  assert.equal(setup.labels, undefined);
+  assert.equal(setup.ports, undefined);
+  assert.equal(setup.read_only, true);
+  assert.deepEqual(setup.cap_drop, ['ALL']);
+  assert.ok(setup.security_opt.includes('no-new-privileges:true'));
+  assert.equal(setup.image, knowledge.image);
+});

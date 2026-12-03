@@ -13,9 +13,12 @@ services:
       ANALYTICS_DISABLED: 'true'
       VERSION_CHECK_DISABLED: 'true'
       ICON_LIBRARY_URL: disabled
+      # Admin key for the one-time `setup` service. Remove it after setup; Pocket ID then deletes
+      # the synthetic admin user it signs in as.
+      STATIC_API_KEY: ${STATIC_API_KEY:-}
     volumes:
       - issuer-data:/app/data
-    networks: [edge]
+    networks: [edge, admin]
     # Coolify Raw appends its management labels as list entries.
     labels:
       - 'traefik.enable=true'
@@ -103,6 +106,26 @@ services:
           sleep 60
         done
 
+  # Configures Pocket ID through its admin API (group, API, one client per AI app) and prints the
+  # owner ID. Idles when STATIC_API_KEY is empty. Only reachable network: Pocket ID's admin side.
+  setup:
+    image: personal-knowledge-mcp:local
+    pull_policy: never
+    depends_on: [knowledge]
+    restart: on-failure
+    user: '1000:1000'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 32
+    mem_limit: 128m
+    command: [node, scripts/setup-pocket-id.mjs]
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN to the public hostname}
+      STATIC_API_KEY: ${STATIC_API_KEY:-}
+      OWNER_SUBJECT: ${OWNER_SUBJECT:-}
+    networks: [admin]
+
   knowledge:
     build:
       context: .
@@ -162,3 +185,6 @@ networks:
   edge:
     external: true
     name: ${PROXY_NETWORK:-coolify}
+  # Private link between `setup` and Pocket ID. `internal` also denies setup any internet access.
+  admin:
+    internal: true

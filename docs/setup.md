@@ -2,7 +2,7 @@
 
 From zero to "my AI apps can read my notes". Replace `DOMAIN` with your hostname (for example `knowledge.example.com`) everywhere.
 
-Order matters. The short version: deploy with only `DOMAIN` and an encryption key, claim Pocket ID, configure it, then add the notes repo and redeploy.
+Order matters. The short version: deploy with `DOMAIN` and two keys, claim Pocket ID, copy your user ID from the `setup` log, then add the notes repo, remove the admin key and redeploy.
 
 ## 1. Prerequisites
 
@@ -13,14 +13,15 @@ Order matters. The short version: deploy with only `DOMAIN` and an encryption ke
 
 ## 2. Deploy the stack (first pass)
 
-Only two values are needed now (plus `ACME_EMAIL` and `PROXY_NETWORK` on plain Docker):
+Three values are needed now (plus `ACME_EMAIL` and `PROXY_NETWORK` on plain Docker):
 
 ```sh
 DOMAIN=knowledge.example.com
 POCKET_ID_ENCRYPTION_KEY=<output of: openssl rand -base64 32>
+STATIC_API_KEY=<output of: openssl rand -hex 32>
 ```
 
-Keep the encryption key; losing it breaks Pocket ID's database. `.env.example` lists every variable.
+Keep the encryption key; losing it breaks Pocket ID's database. `STATIC_API_KEY` is a temporary Pocket ID admin key used only by the `setup` service; you remove it in step 6. `.env.example` lists every variable.
 
 ### Path A: plain Docker (compose.traefik.yaml)
 
@@ -28,11 +29,11 @@ This overlay adds its own Traefik (with Let's Encrypt) and a docker-socket-proxy
 
 ```sh
 git clone <this repo> && cd personal-knowledge-mcp
-cp .env.example .env    # edit: DOMAIN, POCKET_ID_ENCRYPTION_KEY, PROXY_NETWORK=knowledge-proxy, ACME_EMAIL
+cp .env.example .env    # edit: DOMAIN, POCKET_ID_ENCRYPTION_KEY, STATIC_API_KEY, PROXY_NETWORK=knowledge-proxy, ACME_EMAIL
 docker compose -f compose.yaml -f compose.traefik.yaml up -d --build
 ```
 
-`PROXY_NETWORK` can be any name; the overlay creates it. The overlay has been smoke-tested locally but not with a real certificate. Expect to watch `docker compose logs traefik` during the first issuance.
+`PROXY_NETWORK` can be any name; the overlay creates it. The overlay has been tested locally, not yet with a real certificate. Expect to watch `docker compose logs traefik` during the first issuance.
 
 ### Path B: Coolify
 
@@ -40,7 +41,7 @@ Use `compose.yaml` alone. Coolify already runs Traefik.
 
 1. New resource, Docker Compose, from this Git repository. Base directory `/`, compose file `/compose.yaml`.
 2. Compose mode: Raw (deploy the file as-is). Leave the Domains field empty: the labels in the file set the hostname. Disable deploy-on-push if you do not want surprise redeploys.
-3. Environment Variables: add `DOMAIN` and `POCKET_ID_ENCRYPTION_KEY`. Keep `PROXY_NETWORK=coolify` and `CERT_RESOLVER=letsencrypt` unless your Coolify proxy differs. Mark variables as runtime, not build-time.
+3. Environment Variables: add `DOMAIN`, `POCKET_ID_ENCRYPTION_KEY` and `STATIC_API_KEY`. Keep `PROXY_NETWORK=coolify` and `CERT_RESOLVER=letsencrypt` unless your Coolify proxy differs. Mark variables as runtime, not build-time.
 4. Leave the start command blank so Coolify uses its default. (A custom start command ran against the wrong `.env` in our testing.)
 5. Deploy. The `knowledge` image builds from the Dockerfile on the server.
 
@@ -51,18 +52,31 @@ A fresh Pocket ID serves `/setup` to anyone until the first admin exists.
 1. Open `https://DOMAIN/setup` right after the deploy is up and create your admin account with a passkey.
 2. If the `issuer-data` volume is ever lost, `/setup` reopens. Redo this step at once. The MCP server stays safe because the owner ID will not match the new account.
 
-In Application Configuration → User Creation, keep **Enable User Signups** disabled (the default).
+Keep **Enable User Signups** disabled (Application Configuration → User Creation; the default).
 
-## 4. Configure Pocket ID
+## 4. Read the setup output
 
-Menu names follow Pocket ID v2.19; check its docs if the UI has moved.
+The `setup` service configures Pocket ID for you as soon as your account exists. Open its log (plain Docker: `docker compose logs setup`; Coolify: the `setup` container's logs):
 
-1. Create a user group (for example `knowledge-owners`) and add yourself.
-2. Administration → APIs → Add API: resource `https://DOMAIN/mcp` (it cannot be changed later), then add one permission with key `knowledge:read`. The audience must match exactly.
-3. Find your user ID: in Pocket ID, open Administration → Users and click your user: the ID is the last part of the page URL. Alternatively, while signed in, open `https://DOMAIN/api/users/me` and copy the `id` value. Set it as `OWNER_SUBJECT` in `.env` or Coolify. The server accepts only tokens whose subject equals it.
-4. Per-app OIDC clients are created later in [clients.md](clients.md).
+```text
+setup: Pocket ID is configured.
+setup: OWNER_SUBJECT=3f6c...-...
+setup: MCP server URL: https://DOMAIN/mcp
+setup: Claude.ai client ID: claude-ai
+setup: ChatGPT client ID: chatgpt
+setup: Claude Code client ID: claude-code
+setup: Codex client ID: codex
+```
 
-Until `OWNER_SUBJECT` is set, the server logs a warning at startup and rejects every sign-in.
+Copy the `OWNER_SUBJECT` value. The server accepts only tokens whose subject equals it.
+
+What setup created (all visible in the Pocket ID admin UI, and safe to run again):
+
+- User group `knowledge-owners`, with you in it.
+- API `https://DOMAIN/mcp` with one permission, `knowledge:read`.
+- Four OIDC clients (`claude-ai`, `chatgpt`, `claude-code`, `codex`): public, PKCE, restricted to `knowledge-owners`, user-delegated access to `knowledge:read`, and each app's callback URL already registered.
+
+If the log says `waiting for you to claim https://DOMAIN/setup`, finish step 3. If it shows an error, fix it and redeploy; setup only adds what is missing.
 
 ## 5. Notes repository and tokens
 
@@ -82,6 +96,12 @@ NOTES_BRANCH=main
 Set an expiry on both tokens and put a reminder in your calendar.
 
 ## 6. Redeploy
+
+Change the variables:
+
+- Set `OWNER_SUBJECT` to the value from step 4.
+- Add the `NOTES_*` values from step 5.
+- **Delete `STATIC_API_KEY`** (or leave it empty). On the next start Pocket ID removes the admin user that key signed in as, and `setup` logs `STATIC_API_KEY is not set; nothing to do.`
 
 Plain Docker: `docker compose -f compose.yaml -f compose.traefik.yaml up -d` (changed variables recreate the containers). Coolify: save the variables and redeploy.
 
@@ -113,7 +133,8 @@ Clone your notes repo to your computer and open the folder as an Obsidian vault.
 | Symptom                                                                  | Likely cause and fix                                                                                                                                                                    |
 | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Browser shows a Coolify/Traefik 503 page                                 | Stack is restarting, or no router matches. Wait a minute, then check `DOMAIN` equals the hostname you are visiting and the containers are healthy.                                      |
-| Pocket ID says "not in allowed groups"                                   | The app's OIDC client has no allowed user group, or you are not in it. Set the client's allowed group to your group.                                                                    |
+| Pocket ID says "not in allowed groups"                                   | You are not in `knowledge-owners` (the `setup` log shows whether it finished), or the client's allowed group was changed.                                                               |
+| `setup` log: "More than one Pocket ID user exists"                       | Set `OWNER_SUBJECT` to your user ID (Administration → Users → your user; the ID is the last part of the URL) and redeploy.                                                              |
 | Endless 401 after signing in                                             | `OWNER_SUBJECT` unset or wrong (startup warning), or token audience mismatch. See reason codes below.                                                                                   |
 | 503 from `/mcp` when authenticated                                       | The server could not fetch `https://DOMAIN/.well-known/jwks.json` from inside the container (DNS or hairpin routing to the public name). Check `docker compose logs knowledge` and DNS. |
 | Tools return empty results or old notes                                  | `docker compose logs notes`: wrong URL or token, or expired token ("notes sync failed"). Until both `NOTES_REPO_URL` and `NOTES_READ_TOKEN` are set, the vault is empty.                |
