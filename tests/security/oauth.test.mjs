@@ -64,6 +64,9 @@ test('OAuth resource discovers the exact HTTPS resource and binds private audit 
   assert.equal(await auth.authorize(await token(identityAudience)), actor);
   assert.equal(await auth.authorize(await token({ aud: [config.issuer, config.resource] })), actor);
   assert.notEqual(await auth.authorize(await token({ client_id: 'second-client' })), actor);
+  // Pocket ID sometimes issues a one-hour token with exp - iat = 3601 (separate clock reads).
+  const now = Math.floor(Date.now() / 1000);
+  assert.equal(await auth.authorize(await token({ iat: now, exp: now + 3601 })), actor);
   assert.ok(!actor.includes(config.ownerSubject) && !actor.includes('fixture-client'));
   const shared = {
     ...config,
@@ -96,6 +99,7 @@ test('OAuth rejects untrusted, wrong-owner, ID, machine, stale and underscoped a
     ['future issuance', { iat: now + 120 }],
     ['future not-before', { nbf: now + 120 }],
     ['overlong lifetime', { exp: now + 7200 }],
+    ['lifetime just past tolerance', { iat: now, exp: now + 3606 }],
     ['old issuance', { iat: now - 7200 }],
     ['missing expiry', { exp: undefined }],
     ['missing client', { client_id: undefined }],

@@ -4,6 +4,8 @@ import { z } from 'zod';
 
 const MAX_TOKEN_LENGTH = 8192;
 const MAX_TOKEN_AGE_SECONDS = 3600;
+// Issuers read the clock separately for iat and exp, so a one-hour token can span 3601 seconds.
+const CLOCK_TOLERANCE_SECONDS = 5;
 const READ_SCOPE = 'knowledge:read';
 
 const httpsUrlSchema = z
@@ -127,7 +129,7 @@ function authorizePersonalRead(payload: JWTPayload, config: Readonly<OAuthConfig
 
   if (!isForThisResource) throw new AuthorizationRejected('wrong_audience');
   if (!isOwner || !isUserDelegation) throw new AuthorizationRejected('wrong_owner');
-  if (lifetime <= 0 || lifetime > MAX_TOKEN_AGE_SECONDS) {
+  if (lifetime <= 0 || lifetime > MAX_TOKEN_AGE_SECONDS + CLOCK_TOLERANCE_SECONDS) {
     throw new AuthorizationRejected('bad_lifetime');
   }
   if (!claims.scope.split(' ').includes(READ_SCOPE)) throw new AuthorizationRejected('bad_scope');
@@ -207,7 +209,7 @@ export class OAuthResource {
         typ: 'at+jwt',
         requiredClaims: ['sub', 'iat', 'exp', 'jti', 'client_id', 'scope'],
         maxTokenAge: MAX_TOKEN_AGE_SECONDS,
-        clockTolerance: 5,
+        clockTolerance: CLOCK_TOLERANCE_SECONDS,
       });
       const clientId = authorizePersonalRead(payload, this.config);
       // Logs receive stable actors, never provider account IDs, client URLs or token identifiers.
